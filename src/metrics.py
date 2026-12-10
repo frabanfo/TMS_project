@@ -10,3 +10,113 @@ Formato delle predizioni, uguale per tutti:
     results/summarization/<modello>.csv                colonne: claim_id, pred
 dove <variante> è claim_only, claim_evidence oppure claim_evidence_masked (analisi 1).
 """
+
+import argparse
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from statistics import mean
+
+import pandas as pd
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
+
+from src.data import LABELS, ROOT, load_clean
+from src.summarization.metrics import summarization_metrics
+
+
+def classification_metrics(y_true: Iterable[int], y_pred: Iterable[int]) -> dict:
+    """Calcola le metriche da etichette PUBHEALTH già allineate per esempio.
+
+    Macro-F1 e matrice usano tutte e quattro le classi, nell'ordine indicato
+    da `labels`. Una classe assente sia dai riferimenti sia dalle predizioni
+    contribuisce con F1 pari a 0. La matrice ha le classi vere sulle righe e
+    quelle predette sulle colonne.
+    """
+    y_true = list(y_true)
+    y_pred = list(y_pred)
+    if not y_true or len(y_true) != len(y_pred):
+        raise ValueError("y_true e y_pred devono avere la stessa lunghezza e almeno un elemento")
+    unknown_labels = (set(y_true) | set(y_pred)).difference(LABELS)
+    if unknown_labels:
+        raise ValueError(f"Etichette PUBHEALTH non valide: {unknown_labels!r}")
+
+    label_ids = list(LABELS)
+    label_names = [LABELS[label_id] for label_id in label_ids]
+    scores = f1_score(y_true, y_pred, labels=label_ids, average=None, zero_division=0)
+    f1_per_class = dict(zip(label_names, scores.tolist()))
+    matrix = confusion_matrix(y_true, y_pred, labels=label_ids)
+
+    return {
+        "macro_f1": mean(f1_per_class.values()),
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "f1_per_class": f1_per_class,
+        "f1_unproven": f1_per_class["unproven"],
+        "support_per_class": dict(zip(label_names, matrix.sum(axis=1).tolist())),
+        "labels": label_names,
+        "confusion_matrix": matrix.tolist(),
+    }
+
+
+def _align(reference: pd.DataFrame, predictions: pd.DataFrame, path: Path) -> pd.DataFrame:
+    rows = reference.merge(predictions, on="claim_id", how="outer", validate="one_to_one",
+                           indicator=True)
+    if not rows["_merge"].eq("both").all():
+        missing = rows["_merge"].eq("left_only").sum()
+        extra = rows["_merge"].eq("right_only").sum()
+        raise ValueError(f"{path}: {missing} claim senza predizione, {extra} claim fuori split")
+    return rows
+
+
+def evaluate_summaries(reference: pd.DataFrame, csv_path: Path) -> dict:
+    """Confronta la colonna pred con explanation per i claim provvisti di spiegazione."""
+    predictions = pd.read_csv(csv_path, usecols=["claim_id", "pred"], dtype=str,
+                              keep_default_na=False)
+    eligible = reference["has_explanation"]
+    excluded = reference.loc[~eligible, "claim_id"]
+    rows = _align(reference.loc[eligible, ["claim_id", "explanation"]],
+                  predictions.loc[~predictions["claim_id"].isin(excluded)], csv_path)
+    return summarization_metrics(rows["explanation"], rows["pred"])
+
+
+def evaluate_predictions(reference: pd.DataFrame, csv_path: Path) -> dict:
+    predictions = pd.read_csv(csv_path, usecols=["claim_id", "pred"], dtype={"claim_id": str})
+    rows = _align(reference[["claim_id", "label"]], predictions, csv_path)
+    return classification_metrics(rows["label"], rows["pred"])
+
+
+def _classification_csv_row(report: dict) -> dict:
+    row = {key: report[key] for key in ("predictions_file", "macro_f1", "accuracy")}
+    for label in report["labels"]:
+        row[f"f1_{label}"] = report["f1_per_class"][label]
+        row[f"support_{label}"] = report["support_per_class"][label]
+    for actual, counts in zip(report["labels"], report["confusion_matrix"]):
+        for predicted, count in zip(report["labels"], counts):
+            row[f"cm_actual_{actual}_pred_{predicted}"] = count
+    return row
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Valuta uno o più CSV PUBHEALTH con claim_id,pred.")
+    parser.add_argument("predictions", type=Path, nargs="+")
+    parser.add_argument("--task", choices=["classification", "summarization"], default="classification")
+    parser.add_argument("--split", choices=["validation", "test"], default="validation")
+    parser.add_argument("--format", choices=["json", "csv"], default="json")
+    args = parser.parse_args()
+
+    reference = load_clean(args.split)
+    evaluate = evaluate_summaries if args.task == "summarization" else evaluate_predictions
+    reports = [{"predictions_file": path.name, **evaluate(reference, path)} for path in args.predictions]
+    output = ROOT / "results" / args.task / f"{args.split}_metrics.{args.format}"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if args.format == "json":
+        report = {"split": args.split, "models": reports}
+        output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    else:
+        if args.task == "classification":
+            reports = [_classification_csv_row(report) for report in reports]
+        pd.DataFrame([{"split": args.split, **row} for row in reports]).to_csv(output, index=False)
+    print(output)
+
+
+if __name__ == "__main__":
+    main()
