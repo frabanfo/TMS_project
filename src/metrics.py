@@ -5,10 +5,24 @@ Classificazione: macro-F1 (principale), accuracy, F1 per classe
 
 Summarization: ROUGE-1/2/L e BERTScore.
 
-Formato delle predizioni, uguale per tutti:
-    results/classification/<modello>__<variante>.csv   colonne: claim_id, pred
-    results/summarization/<modello>.csv                colonne: claim_id, pred
+Formato delle predizioni, uguale per tutti (colonne: claim_id, pred):
+    test         results/classification/<modello>__<variante>.csv
+                 results/summarization/<modello>.csv
+    validation   results/classification/validation/<modello>__<variante>.csv
+                 results/summarization/validation/<modello>.csv
 dove <variante> è claim_only, claim_evidence oppure claim_evidence_masked (analisi 1).
+Il validation serve a scegliere gli iperparametri; il test si usa una volta sola,
+con la configurazione scelta. `claim_id` va letto come stringa
+(pd.read_csv(..., dtype={"claim_id": str})), come nei parquet.
+
+Uso:
+    python -m src.metrics results/summarization/validation/*.csv \\
+        --task summarization --split validation --format csv
+
+Di default i risultati vanno in results/<task>/<split>_metrics.<format> e
+sovrascrivono quelli precedenti. Per valutare un modello nuovo senza perdere
+gli altri, usare --output, ad esempio:
+    --output results/summarization/validation_metrics_bart.csv
 """
 
 import argparse
@@ -101,12 +115,14 @@ def main() -> None:
     parser.add_argument("--task", choices=["classification", "summarization"], default="classification")
     parser.add_argument("--split", choices=["validation", "test"], default="validation")
     parser.add_argument("--format", choices=["json", "csv"], default="json")
+    parser.add_argument("--output", type=Path, default=None,
+                        help="file di output (default: results/<task>/<split>_metrics.<format>)")
     args = parser.parse_args()
 
     reference = load_clean(args.split)
     evaluate = evaluate_summaries if args.task == "summarization" else evaluate_predictions
     reports = [{"predictions_file": path.name, **evaluate(reference, path)} for path in args.predictions]
-    output = ROOT / "results" / args.task / f"{args.split}_metrics.{args.format}"
+    output = args.output or ROOT / "results" / args.task / f"{args.split}_metrics.{args.format}"
     output.parent.mkdir(parents=True, exist_ok=True)
     if args.format == "json":
         report = {"split": args.split, "models": reports}
