@@ -1,1 +1,1 @@
-"""Task 2 (persona C): Lead-3, TextRank, BART-base."""
+"""Task 2 (persona C): Lead-k, TextRank (extractive.py), BART-base."""

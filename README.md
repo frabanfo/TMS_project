@@ -106,7 +106,7 @@ Modelli:
 - BART-base fine-tuned
 - LLM aperto zero/few-shot: lo stesso prompt produce sia l'etichetta sia la spiegazione
 
-**Metriche:** ROUGE-1/2/L e BERTScore. Come extra, valutazione umana su un campione.
+**Metriche:** ROUGE-L (principale: si usa per scegliere gli iperparametri sul validation), ROUGE-1/2 e BERTScore. Come extra, valutazione umana su un campione.
 
 ## Analisi originale
 
