@@ -1,0 +1,30 @@
+# --- Dati e analisi ---
+pandas>=2.0
+pyarrow>=14.0
+numpy
+matplotlib
+seaborn
+tqdm
+
+# --- NLP classico ---
+scikit-learn>=1.3
+nltk
+networkx            # TextRank
+
+# --- Transformer ---
+transformers>=4.40
+datasets
+accelerate
+sentence-transformers
+
+# --- Valutazione ---
+evaluate
+rouge-score
+bert-score
+
+# --- Notebook ---
+jupyter
+ipykernel
+
+# --- LLM locale (secondo livello, serve Ollama installato a parte) ---
+# ollama

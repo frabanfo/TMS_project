@@ -1,0 +1,47 @@
+# --- Ambiente Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.python-version.local
+
+# --- Dati (si rigenerano dal notebook di pulizia / src/data.py) ---
+data/
+*.parquet
+
+# --- Modelli e checkpoint (troppo pesanti per git) ---
+models/
+checkpoints/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+*.gguf
+
+# --- Log di training ---
+runs/
+wandb/
+lightning_logs/
+mlruns/
+
+# --- Cache ---
+.cache/
+.hf_cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Notebook ---
+.ipynb_checkpoints/
+
+# --- Segreti ---
+.env
+
+# --- Sistema operativo ed editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

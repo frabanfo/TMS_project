@@ -16,6 +16,29 @@ Il paper originale misura già la coerenza delle spiegazioni, quindi non è ques
 - se i modelli **verificano davvero** il claim o sfruttano **scorciatoie** presenti nei dati;
 - se dalla spiegazione generata si riesce a **ricostruire il verdetto**.
 
+## Installazione
+
+Serve Python 3.10 o successivo.
+
+```bash
+python -m venv .venv
+# Windows:      .venv\Scripts\activate
+# Mac / Linux:  source .venv/bin/activate
+```
+
+Installare **prima PyTorch**, scegliendo il comando giusto per la propria macchina da [pytorch.org](https://pytorch.org/get-started/locally/):
+
+- **Windows con GPU NVIDIA:** selezionare la versione CUDA. Il comando contiene `--index-url https://download.pytorch.org/whl/cu...`.
+- **Mac (Apple Silicon):** basta `pip install torch`, che usa già MPS.
+
+Poi installare il resto:
+
+```bash
+pip install -r requirements.txt
+```
+
+Su Colab PyTorch è già installato: basta `pip install -r requirements.txt`.
+
 ## Dataset
 
 **PUBHEALTH** ([Kotonya e Toni, EMNLP 2020](https://aclanthology.org/2020.emnlp-main.623/)), disponibile su Hugging Face come [`ImperialCollegeLondon/health_fact`](https://huggingface.co/datasets/ImperialCollegeLondon/health_fact). Ogni esempio contiene un claim, il verdetto, l'articolo di fact-checking e la spiegazione del giornalista.
@@ -91,6 +114,21 @@ Il lavoro è diviso in tre livelli. Si passa al successivo solo quando il preced
 
 - Kotonya, N. e Toni, F. (2020). *Explainable Automated Fact-Checking for Public Health Claims*. EMNLP 2020.
 - Zarharan, M. et al. (2024). *Tell Me Why: Explainable Public Health Fact-Checking with Large Language Models*.
+
+## Struttura del repository
+
+```
+├── data/                 # non versionata: raw/ e processed/
+├── notebooks/            # esplorazione ed esperimenti
+├── src/
+│   ├── data.py           # caricamento, pulizia, selezione dell'evidenza
+│   ├── metrics.py        # metriche comuni
+│   ├── classification/   # Task 1
+│   ├── summarization/    # Task 2
+│   └── analysis/         # analisi 1-3
+├── results/              # predizioni (CSV), versionate
+└── docs/                 # piano e materiale del report
+```
 
 ## Stato
 
