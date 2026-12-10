@@ -1,0 +1,97 @@
+# PUBHEALTH: verifica e spiegazione di affermazioni sulla salute
+
+Progetto di gruppo per il corso di **Text Mining and Search**.
+
+Dato un claim sulla salute pubblica e l'articolo di fact-checking che lo verifica, il sistema:
+
+1. **predice il verdetto** tra quattro classi (`true`, `false`, `mixture`, `unproven`): **Text Classification**;
+2. **genera una breve spiegazione** del verdetto, da confrontare con quella scritta dal giornalista: **Text Summarization**.
+
+I due task usano lo stesso dataset e hanno risultati pubblicati con cui confrontarsi.
+
+## Obiettivo
+
+Il paper originale misura già la coerenza delle spiegazioni, quindi non è questo il nostro contributo. Vogliamo capire due cose:
+
+- se i modelli **verificano davvero** il claim o sfruttano **scorciatoie** presenti nei dati;
+- se dalla spiegazione generata si riesce a **ricostruire il verdetto**.
+
+## Dataset
+
+**PUBHEALTH** ([Kotonya e Toni, EMNLP 2020](https://aclanthology.org/2020.emnlp-main.623/)), disponibile su Hugging Face come [`ImperialCollegeLondon/health_fact`](https://huggingface.co/datasets/ImperialCollegeLondon/health_fact). Ogni esempio contiene un claim, il verdetto, l'articolo di fact-checking e la spiegazione del giornalista.
+
+| Split      | Righe | true  | false | mixture | unproven |
+|------------|------:|------:|------:|--------:|---------:|
+| train      | 9.832 | 51,6% | 30,5% | 14,6%   | 3,0%     |
+| validation | 1.225 | 51,3% | 31,0% | 13,4%   | 3,3%     |
+| test       | 1.235 | 48,5% | 31,4% | 16,3%   | 3,6%     |
+
+Le classi sono molto sbilanciate: `unproven` è solo il 3% circa.
+
+Il loader a script di Hugging Face non funziona più. La versione parquet invece si carica così:
+
+```python
+import pandas as pd
+
+base = "https://huggingface.co/datasets/ImperialCollegeLondon/health_fact/resolve/refs%2Fconvert%2Fparquet/default"
+splits = {s: pd.read_parquet(f"{base}/{s}/0000.parquet") for s in ["train", "validation", "test"]}
+# etichette: 0 = false, 1 = mixture, 2 = true, 3 = unproven
+```
+
+Pulizia prevista:
+
+- rimuovere le righe con etichetta `-1` e quelle con campi vuoti;
+- rimuovere i claim di validation e test che compaiono anche nel train.
+
+## Task 1: Text Classification
+
+L'input è il claim più le 5 frasi dell'articolo più simili al claim, scelte con sentence embeddings. Così resta sotto i 512 token: il 72% degli articoli li supera.
+
+Modelli:
+
+- TF-IDF + Logistic Regression / LinearSVC (`class_weight=balanced`)
+- sentence embeddings + Logistic Regression
+- transformer biomedico fine-tuned (PubMedBERT o BioBERT)
+- LLM aperto zero/few-shot
+
+**Metriche:** macro-F1 (principale), accuracy, F1 per classe con quella di `unproven` riportata a parte, matrice di confusione.
+
+## Task 2: Text Summarization
+
+Si genera la spiegazione del verdetto dall'articolo, con il claim all'inizio dell'input.
+
+Modelli:
+
+- Lead-3 (baseline)
+- TextRank
+- BART-base fine-tuned
+- LLM aperto zero/few-shot: lo stesso prompt produce sia l'etichetta sia la spiegazione
+
+**Metriche:** ROUGE-1/2/L e BERTScore. Come extra, valutazione umana su un campione.
+
+## Analisi originale
+
+1. **Scorciatoie e leakage.** Ogni classificatore viene addestrato in tre varianti: solo claim, claim + evidenza, e claim + evidenza con le frasi da verdetto mascherate (es. "we rate this…"). I risultati si riportano anche separatamente per i claim verificati da un fact-checker e per quelli presi da notizie di agenzia.
+2. **Il verdetto si ricostruisce dalla spiegazione?** Un classificatore addestrato sulle spiegazioni dei giornalisti viene applicato alle spiegazioni generate. Se ritrova il verdetto corretto, la spiegazione è coerente con l'etichetta.
+3. **Summarization condizionata (extra).** BART riceve anche l'etichetta predetta come input.
+
+## Scope
+
+Il lavoro è diviso in tre livelli. Si passa al successivo solo quando il precedente ha risultati sul test.
+
+| Livello | Contenuto |
+|---------|-----------|
+| Base    | Baseline classiche, transformer biomedico, Lead-3, TextRank, BART-base, analisi 1 |
+| Secondo | LLM aperto su un campione stratificato del test, analisi 2 |
+| Extra   | BERT-base di confronto, analisi 3, valutazione umana, più seed |
+
+**Protocollo:** gli iperparametri si scelgono solo sul validation, e il test si usa una volta sola alla fine.
+
+## Riferimenti
+
+- Kotonya, N. e Toni, F. (2020). *Explainable Automated Fact-Checking for Public Health Claims*. EMNLP 2020.
+- Zarharan, M. et al. (2024). *Tell Me Why: Explainable Public Health Fact-Checking with Large Language Models*.
+
+## Stato
+
+🚧 Progetto in fase iniziale.
