@@ -61,10 +61,26 @@ splits = {s: pd.read_parquet(f"{base}/{s}/0000.parquet") for s in ["train", "val
 # etichette: 0 = false, 1 = mixture, 2 = true, 3 = unproven
 ```
 
-Pulizia prevista:
+Pulizia (in `src/data.py`), applicata a tutti gli split:
 
-- rimuovere le righe con etichetta `-1` e quelle con campi vuoti;
-- rimuovere i claim di validation e test che compaiono anche nel train.
+- rimuovere le righe con etichetta `-1` e quelle senza claim o senza articolo;
+- rimuovere i claim ripetuti dentro lo stesso split (si tiene la prima occorrenza);
+- rimuovere **dal train** i claim che compaiono anche in validation o test. Si tolgono dal train e non dal test, così il test resta quello dei paper e i risultati restano confrontabili.
+
+Le righe senza spiegazione restano: per la summarization si filtrano con la colonna `has_explanation`.
+
+Per generare i dati puliti (scarica il dataset, lo pulisce e seleziona l'evidenza):
+
+```bash
+python src/data.py
+```
+
+Poi, da codice:
+
+```python
+from src.data import load_clean
+train = load_clean("train")  # data/processed/train.parquet
+```
 
 ## Task 1: Text Classification
 

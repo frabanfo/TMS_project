@@ -10,6 +10,9 @@ __pycache__/
 data/
 *.parquet
 
+# --- Documento di progetto (PDF, tutte le versioni) ---
+/PUBHEALTH*.pdf
+
 # --- Modelli e checkpoint (troppo pesanti per git) ---
 models/
 checkpoints/
