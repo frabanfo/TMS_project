@@ -4,6 +4,8 @@
 - textrank(article, k)            the k most central sentences (PageRank on a sentence graph)
 - textrank(article, k, claim)     claim-biased TextRank: the random walk restarts
                                   on sentences similar to the claim
+- claim                           the claim itself, no k: the score a system gets
+                                  just by restating the claim
 
 Selected sentences are always returned in article order.
 
@@ -12,6 +14,7 @@ metric); on test each method gets one k only, run once at the end.
     python -m src.summarization.extractive --split validation       # k = 1, 2, 3
     python -m src.summarization.extractive --split test --models lead --k 3
     python -m src.summarization.extractive --split test --models textrank textrank_claim --k 2
+    python -m src.summarization.extractive --split test --models claim --k 1   # k is ignored
 
 Validation ROUGE-L (results/summarization/validation_metrics.csv): best k is
 3 for lead (14.24 vs 14.19 with k = 2, a near tie) and 2 for textrank (17.0)
@@ -89,7 +92,9 @@ METHODS = {
     "lead": lambda r, k: lead_k(r.main_text, k),
     "textrank": lambda r, k: textrank(r.main_text, k),
     "textrank_claim": lambda r, k: textrank(r.main_text, k, r.claim),
+    "claim": lambda r, k: r.claim,
 }
+K_FREE = {"claim"}  # methods without k: saved as <method>.csv
 
 
 def predict(df: pd.DataFrame, ks: list[int], methods: list[str] | None = None
@@ -99,7 +104,7 @@ def predict(df: pd.DataFrame, ks: list[int], methods: list[str] | None = None
     `methods` defaults to all of METHODS.
     """
     systems = {
-        f"{m}{k}": lambda r, m=m, k=k: METHODS[m](r, k)
+        (m if m in K_FREE else f"{m}{k}"): lambda r, m=m, k=k: METHODS[m](r, k)
         for k in ks for m in (methods or METHODS)
     }
 
