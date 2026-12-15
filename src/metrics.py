@@ -23,6 +23,13 @@ Di default i risultati vanno in results/<task>/<split>_metrics.<format> e
 sovrascrivono quelli precedenti. Per valutare un modello nuovo senza perdere
 gli altri, usare --output, ad esempio:
     --output results/summarization/validation_metrics_bart.csv
+
+Significatività (solo summarization): con --compare il primo CSV è il sistema
+di riferimento e ogni altro CSV viene confrontato con lui con un bootstrap
+appaiato sul ROUGE. Default: results/<task>/<split>_bootstrap.<format>.
+    python -m src.metrics results/summarization/lead3.csv \\
+        results/summarization/textrank2.csv results/summarization/textrank_claim2.csv \\
+        --task summarization --split test --format csv --compare
 """
 
 import argparse
@@ -35,7 +42,7 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
 
 from src.data import LABELS, ROOT, load_clean
-from src.summarization.metrics import summarization_metrics
+from src.summarization.metrics import paired_bootstrap, summarization_metrics
 
 
 def classification_metrics(y_true: Iterable[int], y_pred: Iterable[int]) -> dict:
@@ -81,15 +88,32 @@ def _align(reference: pd.DataFrame, predictions: pd.DataFrame, path: Path) -> pd
     return rows
 
 
-def evaluate_summaries(reference: pd.DataFrame, csv_path: Path) -> dict:
-    """Confronta la colonna pred con explanation per i claim provvisti di spiegazione."""
+def _summary_rows(reference: pd.DataFrame, csv_path: Path) -> pd.DataFrame:
+    """claim_id, explanation, pred for the claims with an explanation, sorted by claim_id."""
     predictions = pd.read_csv(csv_path, usecols=["claim_id", "pred"], dtype=str,
                               keep_default_na=False)
     eligible = reference["has_explanation"]
     excluded = reference.loc[~eligible, "claim_id"]
     rows = _align(reference.loc[eligible, ["claim_id", "explanation"]],
                   predictions.loc[~predictions["claim_id"].isin(excluded)], csv_path)
+    return rows.sort_values("claim_id", ignore_index=True)
+
+
+def evaluate_summaries(reference: pd.DataFrame, csv_path: Path) -> dict:
+    """Confronta la colonna pred con explanation per i claim provvisti di spiegazione."""
+    rows = _summary_rows(reference, csv_path)
     return summarization_metrics(rows["explanation"], rows["pred"])
+
+
+def compare_summaries(reference: pd.DataFrame, baseline: Path, others: list[Path]) -> list[dict]:
+    """Paired bootstrap of each system in `others` against `baseline`, one row per ROUGE type."""
+    base = _summary_rows(reference, baseline)
+    out = []
+    for path in others:
+        rows = _summary_rows(reference, path)
+        for metric, stats in paired_bootstrap(base["explanation"], base["pred"], rows["pred"]).items():
+            out.append({"system_a": baseline.name, "system_b": path.name, "metric": metric, **stats})
+    return out
 
 
 def evaluate_predictions(reference: pd.DataFrame, csv_path: Path) -> dict:
@@ -117,9 +141,25 @@ def main() -> None:
     parser.add_argument("--format", choices=["json", "csv"], default="json")
     parser.add_argument("--output", type=Path, default=None,
                         help="file di output (default: results/<task>/<split>_metrics.<format>)")
+    parser.add_argument("--compare", action="store_true",
+                        help="bootstrap appaiato: il primo CSV contro ciascuno degli altri "
+                             "(solo summarization)")
     args = parser.parse_args()
 
     reference = load_clean(args.split)
+    if args.compare:
+        if args.task != "summarization" or len(args.predictions) < 2:
+            parser.error("--compare richiede --task summarization e almeno due CSV")
+        rows = compare_summaries(reference, args.predictions[0], args.predictions[1:])
+        output = args.output or ROOT / "results" / args.task / f"{args.split}_bootstrap.{args.format}"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if args.format == "json":
+            report = {"split": args.split, "comparisons": rows}
+            output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        else:
+            pd.DataFrame([{"split": args.split, **row} for row in rows]).to_csv(output, index=False)
+        print(output)
+        return
     evaluate = evaluate_summaries if args.task == "summarization" else evaluate_predictions
     reports = [{"predictions_file": path.name, **evaluate(reference, path)} for path in args.predictions]
     output = args.output or ROOT / "results" / args.task / f"{args.split}_metrics.{args.format}"
