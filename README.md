@@ -126,7 +126,7 @@ Come extra, valutazione umana su un campione.
 ## Analisi originale
 
 1. **Scorciatoie e leakage.** Ogni classificatore viene addestrato in tre varianti: solo claim, claim + evidenza, e claim + evidenza con le frasi da verdetto mascherate (es. "we rate this…"). I risultati si riportano anche separatamente per i claim verificati da un fact-checker e per quelli presi da notizie di agenzia.
-2. **Il verdetto si ricostruisce dalla spiegazione?** Un classificatore addestrato sulle spiegazioni dei giornalisti viene applicato alle spiegazioni generate. Se ritrova il verdetto corretto, la spiegazione è coerente con l'etichetta.
+2. **Il verdetto si ricostruisce dalla spiegazione?** Un classificatore addestrato sulle spiegazioni dei giornalisti viene applicato alle spiegazioni generate. Se ritrova il verdetto corretto, la spiegazione è coerente con l'etichetta (`python -m src.analysis.explanation_verdict`; risultati in [docs/analisi_verdetto_spiegazione.md](docs/analisi_verdetto_spiegazione.md)).
 3. **Summarization condizionata (extra).** BART riceve anche l'etichetta predetta come input.
 
 ## Scope
