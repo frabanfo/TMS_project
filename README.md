@@ -113,6 +113,14 @@ Modelli:
 python -m src.metrics <riferimento>.csv <altro>.csv --task summarization --split test --format csv --compare
 ```
 
+**Analisi qualitativa:** 50 spiegazioni di BART lette accanto a quelle dei giornalisti, più flag automatici su tutto il test (claim copiato, claim messo in "What's true", formule ripetute):
+
+```bash
+python -m src.summarization.qualitative    # results/summarization/qualitative/
+```
+
+Risultati in [docs/analisi_qualitativa.md](docs/analisi_qualitativa.md).
+
 Come extra, valutazione umana su un campione.
 
 ## Analisi originale

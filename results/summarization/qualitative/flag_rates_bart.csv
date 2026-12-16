@@ -1,0 +1,6 @@
+label_name,copies_claim,claim_as_true,snopes_template,boilerplate,question,n
+false,0.178,0.183,0.332,0.147,0.054,388
+mixture,0.109,0.09,0.194,0.353,0.045,201
+true,0.105,0.038,0.067,0.105,0.02,599
+unproven,0.267,0.333,0.444,0.0,0.067,45
+all,0.135,0.103,0.185,0.155,0.036,1233
