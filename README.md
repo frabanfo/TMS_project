@@ -101,12 +101,19 @@ Si genera la spiegazione del verdetto dall'articolo, con il claim all'inizio del
 
 Modelli:
 
+- il claim stesso come spiegazione (baseline): misura quanto ROUGE premia la semplice ripetizione del claim
 - Lead-3 (baseline)
-- TextRank
+- TextRank, anche nella variante guidata dal claim
 - BART-base fine-tuned
 - LLM aperto zero/few-shot: lo stesso prompt produce sia l'etichetta sia la spiegazione
 
-**Metriche:** ROUGE-1/2/L e BERTScore. Come extra, valutazione umana su un campione.
+**Metriche:** ROUGE-L (principale: si usa per scegliere gli iperparametri sul validation), ROUGE-1/2, ROUGE-Lsum e BERTScore. Le differenze tra modelli sul test si verificano con un bootstrap appaiato:
+
+```bash
+python -m src.metrics <riferimento>.csv <altro>.csv --task summarization --split test --format csv --compare
+```
+
+Come extra, valutazione umana su un campione.
 
 ## Analisi originale
 
