@@ -104,7 +104,7 @@ Modelli:
 - il claim stesso come spiegazione (baseline): misura quanto ROUGE premia la semplice ripetizione del claim
 - Lead-3 (baseline)
 - TextRank, anche nella variante guidata dal claim
-- BART-base fine-tuned
+- BART-base fine-tuned (varianti da provare: [docs/esperimenti_bart.md](docs/esperimenti_bart.md))
 - LLM aperto zero/few-shot: lo stesso prompt produce sia l'etichetta sia la spiegazione
 
 **Metriche:** ROUGE-L (principale: si usa per scegliere gli iperparametri sul validation), ROUGE-1/2, ROUGE-Lsum e BERTScore. Le differenze tra modelli sul test si verificano con un bootstrap appaiato:
@@ -127,7 +127,7 @@ Come extra, valutazione umana su un campione.
 
 1. **Scorciatoie e leakage.** Ogni classificatore viene addestrato in tre varianti: solo claim, claim + evidenza, e claim + evidenza con le frasi da verdetto mascherate (es. "we rate this…"). I risultati si riportano anche separatamente per i claim verificati da un fact-checker e per quelli presi da notizie di agenzia.
 2. **Il verdetto si ricostruisce dalla spiegazione?** Un classificatore addestrato sulle spiegazioni dei giornalisti viene applicato alle spiegazioni generate. Se ritrova il verdetto corretto, la spiegazione è coerente con l'etichetta (`python -m src.analysis.explanation_verdict`; risultati in [docs/analisi_verdetto_spiegazione.md](docs/analisi_verdetto_spiegazione.md)).
-3. **Summarization condizionata (extra).** BART riceve anche l'etichetta predetta come input.
+3. **Summarization condizionata (extra).** BART riceve anche l'etichetta predetta come input (`--label-conditioned`, vedi [docs/esperimenti_bart.md](docs/esperimenti_bart.md)).
 
 ## Scope
 
