@@ -9,6 +9,8 @@ tagliata a 512 token togliendo solo dall'evidenza. Nella variante claim_only il
 modello vede solo il claim.
 
 Eseguire dalla root del repository:
+    # Confronto di due learning rate e test con il checkpoint selezionato
+    python -m src.classification.run_transformers --model pubmedbert --variant claim_evidence
     # 1) fine-tuning: l'epoca migliore si sceglie sulla macro-F1 di validation
     python -m src.classification.transformer train --variant claim_evidence
     python -m src.classification.transformer train --variant claim_only --model biobert
@@ -40,7 +42,7 @@ import torch
 from sklearn.metrics import accuracy_score, f1_score
 from tqdm import tqdm
 
-from src.data import LABELS, ROOT, load_clean
+from src.data import LABELS, ROOT, load_clean, mask_verdicts
 
 RESULTS = ROOT / "results" / "classification"
 MODELS_DIR = ROOT / "models"
@@ -58,12 +60,27 @@ MODELS = {
     "bert": "bert-base-uncased",
 }
 
-# Stesse tre varianti delle baseline (analisi 1): colonna dell'evidenza o None.
-VARIANTS = {
+# I due nuovi filtri si applicano su richiesta, senza modificare i parquet.
+BASE_VARIANTS = {
     "claim_only": None,
     "claim_evidence": "evidence",
     "claim_evidence_masked": "evidence_masked",
 }
+MASK_VARIANTS = {
+    "claim_evidence_masked_aggressive": "aggressive",
+    "claim_evidence_masked_extended": "extended",
+}
+VARIANTS = {**BASE_VARIANTS, **{k: f"evidence_masked_{v}" for k, v in MASK_VARIANTS.items()}}
+
+
+def load_variant(split: str, variant: str) -> pd.DataFrame:
+    """Deriva ogni maschera dall'evidenza originale, anche in predizione."""
+    df = load_clean(split)
+    if variant in MASK_VARIANTS:
+        filtered = mask_verdicts(df["evidence"], mode=MASK_VARIANTS[variant])
+        df[VARIANTS[variant]] = filtered
+        print(f"{split} {variant}: {filtered.str.strip().eq('').sum()} evidenze vuote su {len(df)}")
+    return df
 
 
 def _device() -> str:
@@ -111,7 +128,8 @@ def _compute_metrics(eval_pred) -> dict:
 
 
 def train(model: str, variant: str, epochs: int = 4, lr: float = 2e-5,
-          batch_size: int = 16, grad_accum: int = 1, seed: int = SEED) -> Path:
+          batch_size: int = 16, grad_accum: int = 1, seed: int = SEED,
+          resume: bool = False) -> Path:
     """Fine-tuning sul train; dopo ogni epoca macro-F1 sul validation; si tiene la migliore."""
     from transformers import (AutoModelForSequenceClassification, AutoTokenizer,
                               DataCollatorWithPadding, Trainer, TrainingArguments, set_seed)
@@ -120,6 +138,16 @@ def train(model: str, variant: str, epochs: int = 4, lr: float = 2e-5,
     evidence_col = VARIANTS[variant]
     model_name = MODELS[model]
     out_dir = _model_dir(model, variant)
+    checkpoint = None
+    if resume:
+        from transformers.trainer_utils import get_last_checkpoint
+        checkpoint = get_last_checkpoint(str(out_dir / "checkpoints"))
+        if not checkpoint:
+            raise FileNotFoundError(f"Nessun checkpoint per {model} {variant}")
+        scheduler = torch.load(Path(checkpoint) / "scheduler.pt", map_location="cpu", weights_only=True)
+        if set(scheduler["base_lrs"]) != {lr}:
+            raise ValueError(f"Learning rate del checkpoint incompatibile con {lr:g}")
+        print(f"Ripresa da {checkpoint}, lr={lr:g}")
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     net = AutoModelForSequenceClassification.from_pretrained(
@@ -129,7 +157,8 @@ def train(model: str, variant: str, epochs: int = 4, lr: float = 2e-5,
         label2id={name: i for i, name in LABELS.items()},
     )
 
-    train_df, val_df = load_clean("train"), load_clean("validation")
+    train_df = load_variant("train", variant)
+    val_df = load_variant("validation", variant)
     weights = _class_weights(train_df["label"])
     print(f"pesi delle classi: { {LABELS[i]: round(float(w), 2) for i, w in enumerate(weights)} }")
 
@@ -174,7 +203,7 @@ def train(model: str, variant: str, epochs: int = 4, lr: float = 2e-5,
         processing_class=tokenizer,
         compute_metrics=_compute_metrics,
     )
-    trainer.train()
+    trainer.train(resume_from_checkpoint=checkpoint)
 
     best = out_dir / "best"
     trainer.save_model(str(best))
@@ -192,7 +221,7 @@ def train(model: str, variant: str, epochs: int = 4, lr: float = 2e-5,
     print(f"macro-F1 val migliore: {trainer.state.best_metric:.3f}   log: {log_path}")
 
     # Predizioni di validation del modello scelto, nel formato di src/metrics.py
-    predict(model, variant, "validation")
+    predict(model, variant, "validation", batch_size=args.per_device_eval_batch_size)
     return best
 
 
@@ -210,7 +239,7 @@ def predict(model: str, variant: str, split: str, batch_size: int = 32) -> Path:
     net = AutoModelForSequenceClassification.from_pretrained(best).to(device).eval()
     collate = DataCollatorWithPadding(tokenizer)
 
-    df = load_clean(split)
+    df = load_variant(split, variant)
     rows = _encode(tokenizer, df, VARIANTS[variant], with_labels=False)
     preds = []
     for start in tqdm(range(0, len(rows), batch_size), desc=f"{model} {variant} {split}"):
@@ -241,12 +270,13 @@ def main() -> None:
     p_train.add_argument("--grad-accum", type=int, default=1,
                          help="accumula i gradienti su più batch (se la memoria non basta)")
     p_train.add_argument("--seed", type=int, default=SEED)
+    p_train.add_argument("--resume", action="store_true", help="riprendi dall'ultimo checkpoint")
     p_pred.add_argument("--split", choices=["validation", "test"], required=True)
 
     args = parser.parse_args()
     if args.command == "train":
         train(args.model, args.variant, epochs=args.epochs, lr=args.lr,
-              batch_size=args.batch_size, grad_accum=args.grad_accum, seed=args.seed)
+              batch_size=args.batch_size, grad_accum=args.grad_accum, seed=args.seed, resume=args.resume)
     else:
         predict(args.model, args.variant, args.split)
 
