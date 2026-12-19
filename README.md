@@ -237,8 +237,6 @@ Each script documents its test-time options in its docstring. Predictions are CS
 | Extra | BART variants including label conditioning (analysis 3) | done |
 | Not pursued | Open LLM zero/few-shot (outside the course syllabus), human evaluation, BERT-base comparison, multiple seeds | – |
 
-Task 1 code and results currently live on the `classification` branch, Task 2 on `text-summarization`.
-
 ## References
 
 - Kotonya, N. and Toni, F. (2020). *Explainable Automated Fact-Checking for Public Health Claims*. EMNLP 2020.
