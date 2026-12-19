@@ -7,7 +7,7 @@ cut to fill MAX_SOURCE_TOKENS. Targets are truncated to MAX_TARGET_TOKENS.
     python -m src.summarization.bart predict --split validation # grid of generation settings
     python -m src.summarization.bart predict --split test --max-length 256 --length-penalty 1.0
 
-Variants (docs/esperimenti_bart.md), each trained and selected on its own:
+Variants (analysis 3 in the README), each trained and selected on its own:
     --input headtail        keep the start and the last TAIL_TOKENS of a long
                             article instead of cutting its end
     --label-conditioned     the verdict is written before the claim. Training and

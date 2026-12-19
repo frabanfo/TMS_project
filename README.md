@@ -17,9 +17,10 @@ The original paper already measures explanation quality, so that is not our cont
 ## Key findings
 
 - **Evidence helps, but the claim alone carries most of the signal.** PubMedBERT reaches 0.59 macro-F1 with claim + evidence and 0.51 with the claim only. Masking explicit verdict phrases ("we rate this false") changes little: −0.02 macro-F1, not significant.
-- **BART is the best summarizer by far on ROUGE** (ROUGE-L 28.1 against 17.6 for the best extractive method). It is also close to the extractive ceiling, the best possible copy of article sentences (32.3).
+- **BART is the best summarizer by far on ROUGE** (ROUGE-L 28.1 against 17.6 for the best extractive method; 29.5 when it also reads the end of long articles). It is close to the extractive ceiling, the best possible copy of article sentences (32.3).
 - **But BART often gets the verdict wrong on false claims.** From BART's explanations of `false` claims, a verdict classifier recovers `false` with F1 0.36, no better than from the claim alone. Extractive explanations reach 0.57–0.59. The cause is a learned template: BART writes "What's true: ⟨claim⟩" even when the claim is false.
-- **ROUGE and verdict consistency disagree.** Higher ROUGE does not mean a more faithful explanation. Our main experiment conditions BART on the verdict to address this (in progress).
+- **Telling BART the verdict barely helps.** Conditioned on the gold verdict, F1 `false` rises only to 0.41, and the "What's true: ⟨claim⟩" pattern is as frequent as before. With PubMedBERT's predicted verdict the gain is not significant. Letting BART read the end of long articles, where fact-checkers state their conclusion, helps more (0.43) and also raises ROUGE.
+- **ROUGE and verdict consistency disagree.** Higher ROUGE does not mean a more faithful explanation.
 
 ## Dataset
 
@@ -75,7 +76,10 @@ The paper reports 70.5 macro-F1 (SciBERT). The comparison is not direct: the pub
 - **Claim:** the claim itself, which measures how much ROUGE rewards mere restatement;
 - **Lead-3:** the first 3 sentences of the article;
 - **TextRank:** the 2 most central sentences, plus a claim-biased variant (personalized PageRank);
-- **BART-base fine-tuned:** 1,024-token input, beam search, epoch and generation settings chosen on validation.
+- **BART-base fine-tuned:** 1,024-token input, beam search, epoch and generation settings chosen on validation;
+- **BART variants** (analysis 3): head + tail input, verdict conditioning, cleaner training targets.
+
+The **extractive oracle** greedily picks the 1 or 2 article sentences with the highest ROUGE-L against the reference. It reads the answer, so it is not a system: it bounds what copying from the article can reach.
 
 **Metrics:** ROUGE-L (primary, used for model selection), ROUGE-1/2, ROUGE-Lsum and BERTScore (MiniLM, suitable for internal comparisons only). Test differences are checked with a paired bootstrap (1,000 resamples).
 
@@ -87,7 +91,10 @@ The paper reports 70.5 macro-F1 (SciBERT). The comparison is not direct: the pub
 | TextRank (k=2) | 25.2 | 8.3 | 16.7 | 20.6 | 55.4 |
 | TextRank + claim (k=2) | 25.9 | 8.9 | 17.6 | 21.2 | 56.7 |
 | Claim as explanation | 24.7 | 11.1 | 20.7 | 21.4 | 57.2 |
-| **BART-base** | **37.8** | **17.1** | **28.1** | **32.2** | **63.4** |
+| BART-base | 37.8 | 17.1 | 28.1 | 32.2 | 63.4 |
+| **BART head + tail** | **40.2** | **18.4** | **29.5** | **34.4** | **64.7** |
+| *Extractive oracle, 1 sentence* | *33.1* | *16.5* | *27.7* | *28.9* | – |
+| *Extractive oracle, 2 sentences* | *38.9* | *19.7* | *32.3* | *34.4* | – |
 
 - All tested pairwise ROUGE-L differences are significant.
 - Restating the claim beats every extractive method on ROUGE-L, so part of any system's score comes from repeating the claim.
@@ -113,13 +120,14 @@ A TF-IDF + LR classifier is trained on the journalists' explanations, then appli
 | Journalists (ceiling) | – | 0.516 | 0.539 |
 | Claim only | 20.7 | 0.289 | 0.356 |
 | TextRank (k=2) | 16.7 | 0.463 | **0.585** |
-| BART | **28.1** | 0.426 | 0.362 |
+| BART | 28.1 | 0.426 | 0.362 |
+
+The classifier uses TF-IDF (word uni- and bigrams) + Logistic Regression with balanced class weights, trained on the 9,796 train explanations; C = 0.3 is chosen on validation explanations.
 
 - **Overall:** BART is no better than the extractive methods on verdict macro-F1.
-- **False claims:** BART is 21 points worse on `false`, a significant difference.
-- **Why:** 184 of 388 `false` claims get an explanation that reads as `mixture`, because of the "What's true / What's false" template.
-
-Details are in [docs/analisi_verdetto_spiegazione.md](docs/analisi_verdetto_spiegazione.md).
+- **False claims:** BART is 21 points worse on `false`, a significant difference against every extractive method. Its F1 equals the one obtained from the claim alone, so BART's explanations add no evidence that a claim is false.
+- **Why:** 184 of 388 `false` claims get an explanation that reads as `mixture`, because of the "What's true / What's false" template. Among the 71 `false` claims where BART puts the claim in the "What's true" slot, 96% are read as `mixture` and none as `false`.
+- **The ceiling is low.** Even the journalists' explanations reach only 0.516 macro-F1: many do not state the verdict.
 
 ### Qualitative analysis (Task 2)
 
@@ -129,20 +137,35 @@ We read 50 BART explanations, stratified by label, next to the journalists' ones
 - **"What's true: ⟨claim⟩":** this pattern appears in 18% of `false` and 33% of `unproven` test claims, against 4% of `true` ones.
 - **Hallucinations:** an estimated 30% of explanations contain a fact absent from the article or contradicting it. Some invert a key fact.
 - **Noisy references:** an estimated 13% of the reference explanations are not explanations at all (headlines, quotes). ROUGE is meaningless on these.
+- **Automatic flags:** `claim_as_true` (the claim in the "What's true" slot) is precise, with 7 of 8 flags confirmed by reading, so its test rates are a lower bound on verdict errors. `boilerplate` counts repeated formulas but does not measure genericity.
 
-Details are in [docs/analisi_qualitativa.md](docs/analisi_qualitativa.md).
+The annotated sample is in `results/summarization/qualitative/sample_bart.csv`.
 
-### 3. BART variants (in progress)
+### 3. BART variants
 
-Three variants, each changing one thing and each selected on its own validation run (see [docs/esperimenti_bart.md](docs/esperimenti_bart.md)):
+Three variants of BART-base, each changing one thing. Each is trained and gets its own generation settings on validation, then is run once on test.
 
-| Variant | Idea | Status |
-|---|---|---|
-| **Label-conditioned** (`bart_label`) | Prepend the verdict (`verdict: false \| <claim>`). Evaluated with gold labels (an upper bound) and with PubMedBERT predictions (a realistic system). | running |
-| **Head + tail** (`bart_headtail`) | For long articles keep the start and the last 400 tokens, so fact-checkers' conclusions are not cut off. This raises from 84.7% to 94.9% the share of validation claims whose best-matching sentence is in the input. | queued |
-| **Clean targets** (`bart_min15`) | Drop training explanations under 15 words (headlines and quotes, about 10%). | queued |
+| Variant | Idea |
+|---|---|
+| **Head + tail** (`bart_headtail`) | For long articles (34% of test) keep the start and the last 400 tokens, so fact-checkers' conclusions are not cut off. This raises from 84.7% to 94.9% the share of validation claims whose best-matching sentence is in the input. |
+| **Label-conditioned** (`bart_label`) | Prepend the verdict (`verdict: false \| <claim>`). Evaluated with gold labels (oracle, an upper bound) and with PubMedBERT predictions (a realistic system). |
+| **Clean targets** (`bart_min15`) | Drop training explanations under 15 words (headlines and quotes, about 10%). |
 
-**Success criterion:** for the label-conditioned model, the target is verdict consistency (F1 `false` in analysis 2, currently 0.36) rather than ROUGE. Expected ROUGE gains are small, because BART is already close to the extractive ceiling.
+Test results against BART (paired bootstrap, 95% intervals in brackets). Verdict F1 `false` comes from the analysis 2 classifier; `claim_as_true` is the share of `false` claims with the claim in the "What's true" slot.
+
+| Model | ROUGE-L | Δ ROUGE-L | Verdict macro-F1 | Verdict F1 `false` | Δ F1 `false` | `claim_as_true` on `false` |
+|---|--:|--:|--:|--:|--:|--:|
+| BART | 28.1 | – | 0.426 | 0.362 | – | 18.3% |
+| **Head + tail** | **29.5** | **+1.4 [+0.8, +2.1]** | 0.454 | **0.431** | **+0.070 [+0.028, +0.112]** | 13.4% |
+| Label-conditioned, gold verdict | 28.0 | −0.1 [−0.7, +0.5] | **0.464** | 0.405 | +0.044 [+0.006, +0.084] | 19.8% |
+| Label-conditioned, PubMedBERT verdict | 28.1 | −0.0 [−0.6, +0.5] | 0.445 | 0.384 | +0.022 [−0.020, +0.066] | 21.6% |
+| Clean targets | 26.5 | −1.6 [−2.3, −0.9] | 0.432 | 0.393 | +0.031 [−0.016, +0.081] | 16.5% |
+| *TextRank (k=2), for reference* | *16.7* | – | *0.463* | *0.585* | – | – |
+
+- **Head + tail is the best variant on every measure.** It raises ROUGE-L by 1.4 points and F1 `false` by 7 points. The gain is not due to the generation settings: on validation, the original BART does not improve with the same length penalty.
+- **Verdict conditioning does not fix the template.** Even with the gold verdict in the input, BART puts a false claim in the "What's true" slot as often as before (19.8% against 18.3%), and 188 of 388 `false` explanations still read as `mixture`. The model learns to ignore the prefix: the gain in F1 `false` is small with gold labels and not significant with predicted ones. ROUGE does not change.
+- **Clean targets hurt ROUGE.** Removing short explanations makes the model copy the claim more often (25.5% of `false` claims against 17.8%) and lowers ROUGE-L by 1.6 points.
+- **No variant comes close to the extractive methods on F1 `false`.** The best one (0.43) is still 15 points behind TextRank (0.585). Verdict consistency remains the main weakness of abstractive explanations.
 
 ## Limitations
 
@@ -178,12 +201,16 @@ python -m src.summarization.bart predict --split validation       # choose gener
 python -m src.summarization.bart predict --split test --max-length 256 --length-penalty 1.0
 python -m src.metrics results/summarization/bart.csv results/summarization/claim.csv \
     --task summarization --split test --format csv --compare
+python -m src.summarization.oracle                                # extractive oracle
 
 # Analyses
 python -m src.analysis.masking
 python -m src.analysis.explanation_verdict
 python -m src.summarization.qualitative
+python -m src.summarization.run_experiments                       # BART variants, end to end
 ```
+
+`run_experiments` trains the three variants, picks their generation settings on validation, predicts on test once, runs the bootstrap against BART and the qualitative flags, and finally reruns analysis 2 with every system. It needs PubMedBERT's test predictions from Task 1.
 
 Each script documents its test-time options in its docstring. Predictions are CSV files (`claim_id,pred`) in `results/`. Model checkpoints go in `models/` and are not versioned.
 
@@ -191,7 +218,6 @@ Each script documents its test-time options in its docstring. Predictions are CS
 
 ```
 ├── data/                 # not versioned: raw/ and processed/
-├── docs/                 # analysis notes (Italian)
 ├── notebooks/            # data exploration
 ├── src/
 │   ├── data.py           # loading, cleaning, evidence selection, verdict masking
@@ -199,7 +225,7 @@ Each script documents its test-time options in its docstring. Predictions are CS
 │   ├── classification/   # Task 1
 │   ├── summarization/    # Task 2
 │   └── analysis/         # analyses 1-2
-└── results/              # predictions and metrics (CSV)
+└── results/              # test predictions and metrics (CSV)
 ```
 
 ## Scope
@@ -208,7 +234,7 @@ Each script documents its test-time options in its docstring. Predictions are CS
 |---|---|---|
 | Core | Classical baselines, PubMedBERT, Lead-3, TextRank, BART-base, analysis 1 | done |
 | Second | Analysis 2, qualitative analysis | done |
-| Extra | BART variants including label conditioning (analysis 3) | in progress |
+| Extra | BART variants including label conditioning (analysis 3) | done |
 | Not pursued | Open LLM zero/few-shot (outside the course syllabus), human evaluation, BERT-base comparison, multiple seeds | – |
 
 Task 1 code and results currently live on the `classification` branch, Task 2 on `text-summarization`.
