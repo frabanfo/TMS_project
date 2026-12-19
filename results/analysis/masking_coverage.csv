@@ -1,0 +1,7 @@
+split,mode,rows,changed,news_rows,news_changed,fact_check_rows,fact_check_changed,rows_with_drops,dropped_sentences,empty,original,direct,heading,indirect
+train,original,9796,74,2217,0,7579,74,74,74,0,74,0,0,0
+train,extended,9796,1210,2217,23,7579,1187,524,556,0,74,482,711,0
+train,aggressive,9796,1418,2217,32,7579,1386,1418,1556,2,74,482,710,290
+validation,original,1214,7,272,0,942,7,7,7,0,7,0,0,0
+validation,extended,1214,158,272,2,942,156,59,67,0,7,60,102,0
+validation,aggressive,1214,184,272,2,942,182,184,207,0,7,60,102,38

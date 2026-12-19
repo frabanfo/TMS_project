@@ -183,9 +183,8 @@ def select_evidence(
     they appear in the article, so the evidence reads as a short text.
     Articles with fewer than k sentences are kept whole.
 
-    Verdict sentences ("we rate this claim false") are not removed here: they
-    are masked afterwards by mask_verdicts(), so the evidence with and without
-    masking contains the same sentences.
+    Masking happens after retrieval, so every masking mode starts with the
+    same sentences. Removed sentences are not replaced with lower-ranked ones.
 
     Returns a Series named `evidence` with the same index as `df`.
     """
@@ -215,7 +214,57 @@ def has_verdict(text: str) -> bool:
     return bool(VERDICT_RE.search(str(text)))
 
 
-def mask_verdicts(texts: pd.Series, placeholder: str = "") -> pd.Series:
+MASK_MODES = ("original", "extended", "aggressive")
+
+# A heading can introduce a restatement of the claim, not the actual verdict.
+_HEADING = re.compile(r"^our (?:ruling|conclusion|verdict)\b\s*[:–—-]?\s*", re.I)
+_JUDGMENT = (
+    r"(?:true|false|misleading|inaccurate|incorrect|accurate|correct|wrong|"
+    r"unproven|unverified|unfounded|baseless|unsupported|bogus|a hoax|a mixture(?!\s+of\b))"
+)
+_DIRECT = re.compile(
+    rf'^(?:(?:verdict|rating|fact[- ]?check)\s*[:–—-]\s*)?["“]?{_JUDGMENT}["”]?(?:[.!]?$|:\s)'
+    r"|\b(?:this|that|it|claims?|assertions?|statements?|rumou?rs?|stories|story|post|meme|headline)"
+    r"(?:\s+(?:is|are|was|were|remains?)|['’]s)\s+"
+    r"(?:(?:not|entirely|simply|partly|partially|completely|largely|actually|fully|mostly)\s+){0,3}"
+    rf"{_JUDGMENT}\b(?![-\s]+(?:positive|negative)s?\b)"
+    rf"|\b(?:is|are|was|were)\s+(?:not\s+)?{_JUDGMENT}[.!][”\"']*$"
+    r"|\b(?:false|misleading|bogus|unfounded|baseless|debunked|unsupported|fake)"
+    r"\s+(?:claims?|assertions?|rumou?rs?|reports?|stories|story|posts?|memes?|headlines?)\b",
+    re.I,
+)
+_QUESTION = re.compile(r"\b(?:whether|(?:asked|wondered|check|see|know) if)\b|\?[”\"']*$", re.I)
+# These can express substantive evidence. Only drop them in the stress test.
+_INDIRECT = re.compile(
+    r"\b(?:we (?:have )?found |there (?:is|was) |there['’]s )"
+    r"(?:no|little|insufficient)\s+(?:(?:credible|scientific|reliable|convincing|solid)\s+)?"
+    r"(?:evidence|proof|basis)\s+(?:that|to support|for (?:this|the) claim)\b"
+    r"|\b(?:no truth to|not supported by (?:the )?evidence|taken out of context|"
+    r"could not (?:verify|confirm|substantiate)|unable to (?:verify|confirm|substantiate)|"
+    r"falsely (?:claims?|claimed|states?|stated|asserts?|asserted)|debunked|hoax|fake news)\b",
+    re.I,
+)
+
+
+def mask_sentence(sentence: str, mode: str, placeholder: str = "") -> tuple[str, str]:
+    """Return the retained text and the reason for the edit, if any."""
+    if mode not in MASK_MODES:
+        raise ValueError(f"Unknown masking mode: {mode}")
+    if has_verdict(sentence):
+        return placeholder, "original"
+    if mode == "original":
+        return sentence, ""
+    body = _HEADING.sub("", sentence)
+    if _DIRECT.search(body) and not _QUESTION.search(body):
+        return placeholder, "direct"
+    if mode == "aggressive" and _INDIRECT.search(body):
+        return placeholder, "indirect"
+    if body != sentence:
+        return (placeholder if mode == "aggressive" or not body else body), "heading"
+    return sentence, ""
+
+
+def mask_verdicts(texts: pd.Series, placeholder: str = "", *, mode: str = "original") -> pd.Series:
     """Remove the sentences that state the verdict, for analysis 1.
 
     The whole sentence goes, not just the matched phrase: in "We rate this
@@ -224,10 +273,12 @@ def mask_verdicts(texts: pd.Series, placeholder: str = "") -> pd.Series:
     a visible placeholder would itself tell the model "a verdict was here".
     Pass `placeholder` (e.g. "[VERDICT]") to replace it instead.
 
-    Works on any text column: `evidence` or `main_text`.
+    "original" reproduces the saved evidence_masked column. "extended" also
+    detects contextual verdicts and strips additional editorial headings.
+    "aggressive" drops those entire sentences and indirect cues as well.
     """
     def _mask(text: str) -> str:
-        kept = [placeholder if has_verdict(s) else s for s in split_sentences(text)]
+        kept = [mask_sentence(s, mode, placeholder)[0] for s in split_sentences(text)]
         return " ".join(s for s in kept if s)
 
     return texts.map(_mask)
