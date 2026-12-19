@@ -109,7 +109,13 @@ Each classifier is trained in three variants: claim only, claim + evidence, and 
 - **Claim only:** reaches 86% of PubMedBERT's full macro-F1. Much of the verdict can be guessed without reading any evidence.
 - **Masking:** almost no effect. TF-IDF scores are identical. PubMedBERT retrained on aggressively masked evidence loses 0.020 macro-F1 [−0.050, +0.009], which is not significant. On validation, masking has the same effect as removing the same number of random sentences.
 
-The masking filters are described in [docs/masking.md](docs/masking.md).
+Masking (`mask_verdicts` in `src/data.py`) works on the 5 selected sentences, without retrieving replacements and without using the label. It has three modes:
+
+- `original`: drops explicit verdict formulas such as "We rate this…" or "Mostly False";
+- `extended`: also drops contextual judgments such as "The claim is misleading", and strips editorial headings like "Our ruling:" while keeping the rest of the sentence;
+- `aggressive`: drops those whole sentences plus indirect cues ("we found no evidence to support…", "hoax", "taken out of context"). On validation it changes 182 of 942 fact-checked claims and 2 of 272 news items.
+
+`python -m src.analysis.masking` and `python -m src.analysis.pubmedbert_masking` reproduce the coverage and sensitivity results in `results/analysis/`.
 
 ### 2. Can the verdict be recovered from the explanation? (Task 2)
 
@@ -219,6 +225,7 @@ Each script documents its test-time options in its docstring. Predictions are CS
 ```
 ├── data/                 # not versioned: raw/ and processed/
 ├── notebooks/            # data exploration
+├── report/               # project report (LaTeX, ACL format)
 ├── src/
 │   ├── data.py           # loading, cleaning, evidence selection, verdict masking
 │   ├── metrics.py        # shared metrics and paired bootstrap
