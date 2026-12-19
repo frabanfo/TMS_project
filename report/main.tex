@@ -1,0 +1,479 @@
+\documentclass[11pt]{article}
+
+\usepackage[preprint]{acl}
+
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{graphicx}
+
+\newcommand{\pubhealth}{\textsc{PubHealth}}
+\newcommand{\lbl}[1]{\textit{#1}}
+\newcommand{\rqref}[1]{\textbf{RQ#1}}
+
+\title{Verifying and Explaining Public-Health Claims:\\
+Shortcuts in Verdict Prediction and Verdict Consistency of Generated Explanations\\[0.5ex]
+\normalsize Text Mining and Search --- Project Report}
+
+\author{
+  Albert Vierin \\
+  University of Milano-Bicocca \\
+  \texttt{a.vierin@campus.unimib.it} \\\And
+  Francesco Banfi \\
+  University of Milano-Bicocca \\
+  \texttt{f.banfi12@campus.unimib.it} \\\And
+  Valeria Villa \\
+  University of Milano-Bicocca \\
+  \texttt{v.villa47@campus.unimib.it}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study two tasks on the \pubhealth{} dataset: predicting the verdict of a public-health claim from the fact-checking article (\lbl{true}, \lbl{false}, \lbl{mixture}, \lbl{unproven}), and generating the journalist's explanation of that verdict.
+Rather than maximising scores, we ask what the models actually rely on.
+For verdict prediction, a fine-tuned PubMedBERT reaches 0.59 macro-F1 with claim and evidence, but already 0.51 from the claim alone, and masking explicit verdict phrases in the evidence has no significant effect: the claim's wording carries most of the signal, while the feared leakage of verdict phrases is not what drives the models.
+For explanation generation, a fine-tuned BART-base is by far the best system on ROUGE (ROUGE-L 28.1 against 17.6 for the best extractive method) and close to an extractive oracle.
+Yet when a verdict classifier reads its explanations, it recovers \lbl{false} with F1 0.36, no better than from the claim alone, while extractive explanations reach 0.57--0.59: BART has learned a ``What's true: \textless claim\textgreater'' template that presents false claims as partly true.
+Conditioning BART on the gold verdict barely helps (0.41), whereas letting it read the end of long articles, where fact-checkers state their conclusions, improves both ROUGE-L (+1.4) and verdict consistency (0.43).
+ROUGE and verdict consistency disagree, and the latter remains the main weakness of abstractive explanations.
+\end{abstract}
+
+% ======================================================================
+\section{Introduction}
+
+Automated fact-checking systems are expected not only to label a claim but also to justify the label \citep{kotonya-toni-2020-survey}.
+\pubhealth{} \citep{kotonya-toni-2020-explainable-automated} supports both goals for public-health claims: each claim comes with a verdict, the fact-checking or news article that examines it, and a short explanation written by the journalist.
+The original paper already reports classification and explanation scores, so reproducing them is not our contribution.
+We instead use the two tasks to study two questions that scores alone do not answer.
+
+The first is whether verdict classifiers \emph{verify} the claim against the evidence or exploit shortcuts \citep{geirhos-etal-2020-shortcut}.
+In natural language inference and fact verification, models often succeed from one input alone \citep{gururangan-etal-2018-annotation,poliak-etal-2018-hypothesis,schuster-etal-2019-towards}.
+\pubhealth{} adds a specific risk: the evidence is extracted from the fact-checking article itself, which may state the verdict verbatim (``we rate this claim false'').
+
+The second is whether a good explanation, as measured by ROUGE \citep{lin-2004-rouge}, actually supports the verdict.
+Abstractive summarisers are fluent but not always faithful \citep{maynez-etal-2020-faithfulness,kryscinski-etal-2020-evaluating}, and an explanation that sounds plausible but contradicts the label is worse than no explanation.
+We therefore measure whether the verdict can be read back from generated explanations.
+
+We address three research questions:
+\begin{description}
+  \item[\rqref{1}] How much of verdict prediction relies on the evidence, and how much on shortcuts: the claim's wording alone, or verdict phrases leaked from the article into the evidence?
+  \item[\rqref{2}] Does a higher ROUGE score mean an explanation that is more consistent with the verdict?
+  \item[\rqref{3}] Can BART's explanations be made more consistent with the verdict, either by giving the model the verdict or by giving it the part of the article where the verdict is argued?
+\end{description}
+
+Our main findings are that (i) the claim alone yields 86\% of the best classifier's macro-F1 and verdict-phrase masking changes nothing significant; (ii) BART has the highest ROUGE but the worst verdict consistency on false claims, because of a learned template; and (iii) verdict conditioning does not remove the template, while a head+tail input that keeps the end of long articles helps both ROUGE and consistency.
+
+% ======================================================================
+\section{Related Work}
+
+\paragraph{Fact-checking and explanations.}
+FEVER \citep{thorne-etal-2018-fever} established claim verification against retrieved evidence.
+\citet{atanasova-etal-2020-generating} jointly generate veracity labels and extractive explanations from fact-checking reports, and \citet{kotonya-toni-2020-explainable-automated} introduced \pubhealth{} with SciBERT \citep{beltagy-etal-2019-scibert} classifiers and extractive--abstractive explanations.
+\citet{zarharan-etal-2024-tell} revisit \pubhealth{} with large language models.
+We do not use LLMs, which fall outside the course syllabus, and focus on diagnosing fine-tuned models.
+
+\paragraph{Shortcuts.}
+Partial-input baselines expose annotation artifacts \citep{gururangan-etal-2018-annotation,poliak-etal-2018-hypothesis}; in FEVER, claim-only models are surprisingly strong \citep{schuster-etal-2019-towards}.
+We apply the same idea with claim-only classifiers and add targeted masking of verdict phrases.
+
+\paragraph{Faithfulness of summaries.}
+ROUGE rewards lexical overlap, not correctness, and abstractive models hallucinate \citep{maynez-etal-2020-faithfulness,kryscinski-etal-2020-evaluating}.
+Our verdict-recovery test is a task-specific consistency check: instead of facts, it asks whether the explanation supports the right label.
+
+% ======================================================================
+\section{Data and Pipeline}
+\label{sec:data}
+
+\paragraph{Dataset.}
+We use the Hugging Face release of \pubhealth{}.\footnote{\texttt{ImperialCollegeLondon/health\_fact}.}
+Each example has a claim, a verdict, the full article (\texttt{main\_text}) and the journalist's explanation.
+About a fifth of the examples are news items without a fact-checker, whose explanation is typically the opening of the news story.
+
+\paragraph{Cleaning.}
+We drop examples with label $-1$ or without claim or article, duplicate claims within a split, and the training claims that also appear in validation or test (after lower-casing and whitespace normalisation).
+Overlapping claims are removed from training rather than from test, so the test set remains the one used in the literature.
+Table~\ref{tab:data} shows the resulting splits.
+The class distribution is skewed: \lbl{unproven} has only 45 test claims.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+ & \textbf{Train} & \textbf{Val} & \textbf{Test} \\
+\midrule
+Raw examples & 9,832 & 1,225 & 1,235 \\
+After cleaning & 9,796 & 1,214 & 1,233 \\
+\midrule
+\lbl{true} & 5,074 & 629 & 599 \\
+\lbl{false} & 2,998 & 380 & 388 \\
+\lbl{mixture} & 1,434 & 164 & 201 \\
+\lbl{unproven} & 290 & 41 & 45 \\
+\midrule
+Article, median words & 609 & 615 & 619 \\
+Explanation, median words & 38 & 38 & 37 \\
+\bottomrule
+\end{tabular}
+\caption{\pubhealth{} after cleaning.}
+\label{tab:data}
+\end{table}
+
+\paragraph{Evidence selection.}
+Articles are long (median about 610 words), and 72\% exceed the 512-token limit of BERT-style encoders.
+For classification we therefore build a compact evidence text: the five article sentences most similar to the claim, by cosine similarity of MiniLM sentence embeddings \citep{reimers-gurevych-2019-sentence,wang-etal-2020-minilm}, kept in article order.
+Sentences are split with NLTK \citep{bird-etal-2009-nltk}.
+
+\paragraph{Verdict masking.}
+To test leakage (\rqref{1}) we mask verdict statements inside the selected evidence, without retrieving replacement sentences and without using the label.
+Three filters of increasing strength are applied:
+\texttt{original} removes explicit rating formulas (``we rate'', ``mostly false'', ``pants on fire'');
+\texttt{extended} also removes contextual judgements (``the claim is misleading'') and strips headings such as ``Our ruling:'';
+\texttt{aggressive} removes whole sentences with any of these cues plus indirect ones (``we found no evidence to support'', ``hoax'', ``taken out of context'').
+On validation, \texttt{original} touches only 7 of 1,214 examples, while \texttt{aggressive} changes 184 (182 of the 942 fact-checked claims, 2 of the 272 news items).
+
+\paragraph{Protocol.}
+Every choice (regularisation, learning rate, epoch, generation settings, number of extracted sentences) is made on validation.
+Each model is run on test once, with one configuration.
+Test differences are assessed with a paired bootstrap over claims \citep{koehn-2004-statistical,berg-kirkpatrick-etal-2012-empirical}: 1,000 resamples for model comparisons (10,000 for the masking comparison), 95\% percentile intervals.
+All models are trained with a single seed (42).
+
+% ======================================================================
+\section{Task 1: Verdict Classification}
+\label{sec:task1}
+
+\paragraph{Input variants.}
+Every model is trained in three variants: \emph{claim only}; \emph{claim + evidence}; and \emph{claim + masked evidence}.
+The gap between the first two measures how much the evidence adds; the gap between the last two measures how much verdict phrases contribute.
+
+\paragraph{Models.}
+All models are implemented with scikit-learn \citep{pedregosa-etal-2011-scikit} or Hugging Face Transformers \citep{wolf-etal-2020-transformers}.
+\begin{itemize}
+  \setlength\itemsep{0pt}
+  \item \textbf{Dummy baselines}: most frequent class and stratified random guessing.
+  \item \textbf{TF-IDF + Logistic Regression / LinearSVC}: separate TF-IDF blocks for claim and evidence (word uni- and bigrams, sublinear TF, $\text{min\_df}=2$, $\text{max\_df}=0.9$), concatenated, so the short claim is not diluted by the evidence.
+  We deliberately keep stop words, since the standard English list removes negations (``no'', ``not'') that matter for false claims.
+  Classes are balanced by weighting; $C$ is chosen on validation macro-F1 over $\{0.01, 0.03, \dots, 30\}$.
+  \item \textbf{Sentence embeddings + LR}: MiniLM embedding of the claim, and the mean of the embeddings of the evidence sentences (so nothing is truncated).
+  A relational variant adds $|c-e|$ and $c \odot e$ \citep{conneau-etal-2017-supervised}.
+  \item \textbf{PubMedBERT} \citep{gu-etal-2021-domain}, a BERT model \citep{devlin-etal-2019-bert} pretrained from scratch on PubMed, fine-tuned with claim and evidence as a sentence pair (512 tokens, truncating the evidence), class-weighted cross-entropy, batch 16, 4 epochs with linear decay and 6\% warm-up.
+  The learning rate (selected in $\{2, 3\} \times 10^{-5}$) and the epoch are chosen on validation macro-F1.
+\end{itemize}
+
+\paragraph{Metrics.}
+Macro-F1 is the primary metric, since accuracy is dominated by \lbl{true}; we also report accuracy and per-class F1, with particular attention to the rare \lbl{unproven} class.
+
+% ======================================================================
+\section{Task 2: Explanation Generation}
+\label{sec:task2}
+
+The input is the claim and the full article; the reference is the journalist's explanation.
+Explanations are short and mostly rewritten: in 86\% of cases no sentence is copied verbatim from the article, so the task is largely abstractive.
+
+\paragraph{Extractive baselines.}
+\textbf{Claim}: the claim itself, which measures how much ROUGE rewards mere restatement.
+\textbf{Lead-$k$}: the first $k$ sentences \citep{see-etal-2017-get}.
+\textbf{TextRank-$k$} \citep{mihalcea-tarau-2004-textrank}: PageRank over a TF-IDF cosine sentence graph, and a \textbf{claim-biased} variant that restarts the random walk on sentences similar to the claim \citep{haveliwala-2002-topic}.
+$k \in \{1,2,3\}$ is chosen on validation ROUGE-L: 3 for Lead, 2 for both TextRank variants.
+
+\paragraph{BART.}
+We fine-tune BART-base \citep{lewis-etal-2020-bart} on (claim, article) pairs truncated to 1,024 tokens, with targets up to 256 tokens: learning rate $3 \times 10^{-5}$, effective batch 16, up to 5 epochs, keeping the epoch with the best validation ROUGE-L.
+Decoding uses beam search (4 beams, no repeated trigrams); the maximum length ($\{128, 256\}$) and the length penalty ($\{1, 2\}$) are chosen on validation.
+
+\paragraph{Extractive oracle.}
+To put ROUGE values in context we compute an upper bound for copying: greedily select the one or two article sentences with the highest ROUGE-L against the reference \citep{nallapati-etal-2017-summarunner}.
+It reads the reference, so it is not a system.
+
+\paragraph{BART variants (\rqref{3}).}
+Each variant changes one thing, and is trained and tuned on validation on its own:
+\begin{itemize}
+  \setlength\itemsep{0pt}
+  \item \textbf{Head + tail}: articles longer than the input keep their beginning and their last 400 tokens instead of being cut at the end \citep{sun-etal-2019-fine}.
+  Fact-checkers often state their conclusion at the end: with truncation, the article sentence closest to the reference falls outside the input for 15\% of validation claims; with head + tail, for 5\%. The tail length (400) was chosen on validation among 200--500 tokens by this coverage.
+  \item \textbf{Label-conditioned}: the verdict is prepended as a control prefix, ``\texttt{verdict: false | <claim>}'' \citep{keskar-etal-2019-ctrl}.
+  Training uses gold labels. At test time we use either gold labels (an \emph{oracle}, i.e.\ an upper bound) or the predictions of our best Task~1 model, PubMedBERT (a realistic pipeline).
+  We checked that the model never copies the prefix into its output, which would make the verdict trivially recoverable.
+  \item \textbf{Clean targets}: training explanations shorter than 15 words are dropped (about 10\%); many of them are headlines or quotes rather than explanations.
+\end{itemize}
+
+\paragraph{Metrics.}
+ROUGE-L F1 is the primary metric (with stemming, via \texttt{rouge-score}); we also report ROUGE-1/2, ROUGE-Lsum and BERTScore F1 \citep{zhang-etal-2020-bertscore}.
+For BERTScore we use MiniLM (layer 6) for speed, so its values are only meaningful for comparisons within this work.
+
+% ======================================================================
+\section{Evaluating Verdict Consistency}
+\label{sec:consistency}
+
+\paragraph{Verdict recovery (\rqref{2}).}
+If an explanation supports the verdict, a reader should be able to infer the verdict from it.
+We approximate the reader with a classifier: TF-IDF (uni- and bigrams) + Logistic Regression with balanced class weights, trained on the 9,796 gold explanations of the training set ($C = 0.3$, chosen on validation gold explanations: macro-F1 0.559).
+The same model, without retraining, then reads the test explanations of every system.
+The journalists' explanations give the ceiling; the claim alone shows how much verdict is recoverable without any explanation.
+We focus on F1 of \lbl{false}: a wrong explanation for a false claim is the most harmful error in public-health fact-checking.
+
+\paragraph{Qualitative analysis.}
+We read 50 BART explanations on test, stratified by label (16 \lbl{true}, 16 \lbl{false}, 10 \lbl{mixture}, 8 \lbl{unproven}), next to the references and the articles.
+Each was annotated for verdict consistency (consistent, inverted, contradictory, missing), hallucination, copying of the claim, genericity, and whether the reference is itself a real explanation.
+Rates are reweighted to the test label distribution.
+Automatic flags, validated on the sample, extend the most frequent failure to the full test set; the main one, \texttt{claim\_as\_true}, fires when the ``What's true:'' part of a prediction restates the claim (ROUGE-L recall of the claim $\geq 0.7$).
+The annotation was carried out with the help of an LLM and checked by a single author; its estimates have wide intervals and are used to interpret the quantitative results, not as a human evaluation.
+
+% ======================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Task 1: verdict classification (\rqref{1})}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model} & \textbf{Claim only} & \textbf{Claim + evidence} & \textbf{Evidence masked} & \textbf{F1 \lbl{unproven}} \\
+\midrule
+Most frequent class & -- & 0.163 & -- & 0.000 \\
+Stratified random & -- & 0.240 & -- & 0.025 \\
+Sentence embeddings + LR & 0.426 & 0.468 & 0.469 & 0.248 \\
+Sentence embeddings + LR, relational & -- & 0.456 & 0.455 & 0.211 \\
+TF-IDF + LinearSVC & 0.470 & 0.505 & 0.504 & 0.250 \\
+TF-IDF + LR & 0.479 & 0.524 & 0.524 & 0.338 \\
+PubMedBERT & 0.509 & \textbf{0.590} & 0.570$^\dagger$ & \textbf{0.438} \\
+\bottomrule
+\end{tabular}
+\caption{Task 1, test macro-F1 (1,233 claims). F1 \lbl{unproven} refers to claim + evidence. Classical models are masked with the \texttt{original} filter; $^\dagger$PubMedBERT is retrained on evidence masked with the \texttt{aggressive} filter.}
+\label{tab:task1}
+\end{table*}
+
+Table~\ref{tab:task1} reports test macro-F1.
+PubMedBERT is the best model (0.590 macro-F1, 0.672 accuracy), followed by TF-IDF + LR (0.524).
+Domain pretraining matters mostly for the rare class: PubMedBERT's F1 on \lbl{unproven} is 0.44, against 0.25--0.34 for the linear models.
+Sentence embeddings are the weakest learned features, likely because averaging the evidence into one vector loses the specific words that signal a verdict.
+The original paper reports 70.5 macro-F1 with SciBERT; the numbers are not directly comparable, since the public dataset is a revised version and we remove train/test overlaps.
+
+\paragraph{The claim carries most of the signal.}
+For every model, adding evidence helps (+0.03--0.08 macro-F1), but the claim-only variant is already strong: PubMedBERT reaches 0.509 from the claim alone, 86\% of its full score.
+Much of the verdict can thus be guessed from how a claim is phrased, without reading any evidence.
+
+\paragraph{Verdict phrases are not the shortcut.}
+Masking has almost no effect.
+With the \texttt{original} filter, TF-IDF scores are unchanged, because explicit rating formulas occur in fewer than 1\% of the selected evidence texts.
+Stronger filters are tested on validation with fixed models: for TF-IDF + LR, macro-F1 goes from 0.552 (unmasked) to 0.553 (\texttt{extended}) and 0.554 (\texttt{aggressive}), within the range of removing the same number of random sentences (0.551--0.559 over 10 seeds).
+For PubMedBERT, \texttt{extended} and \texttt{aggressive} masking both cost 0.007 macro-F1 ([$-$0.015, $-$0.000] and [$-$0.017, +0.004]), again within the range of random removals (0.608--0.625).
+Retraining PubMedBERT on aggressively masked evidence and evaluating on masked test evidence gives 0.570, a drop of 0.020 [$-$0.050, +0.009] that is not significant.
+
+\paragraph{Answer to \rqref{1}.}
+Models do use the evidence, but most of their accuracy is available from the claim alone.
+Verdict phrases leaked into the evidence, the most obvious form of leakage in this dataset, do not explain the scores: removing them changes performance no more than removing random sentences.
+
+\subsection{Task 2: explanation generation}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{R-1} & \textbf{R-2} & \textbf{R-L} & \textbf{R-Lsum} & \textbf{BS} \\
+\midrule
+Lead-3 & 23.1 & 6.0 & 14.4 & 19.0 & 53.2 \\
+TextRank-2 & 25.2 & 8.3 & 16.7 & 20.6 & 55.4 \\
+TextRank-2 + claim & 25.9 & 8.9 & 17.6 & 21.2 & 56.7 \\
+Claim & 24.7 & 11.1 & 20.7 & 21.4 & 57.2 \\
+BART-base & 37.8 & 17.1 & 28.1 & 32.2 & 63.4 \\
+\midrule
+\multicolumn{6}{l}{\textit{Extractive oracle (reads the reference)}} \\
+1 sentence & 33.1 & 16.5 & 27.7 & 28.9 & -- \\
+2 sentences & 38.9 & 19.7 & 32.3 & 34.4 & -- \\
+\bottomrule
+\end{tabular}}
+\caption{Task 2, test ROUGE F1 and BERTScore F1 (BS, MiniLM), $\times 100$.}
+\label{tab:task2}
+\end{table}
+
+Table~\ref{tab:task2} reports the test results.
+BART is the best system by a wide margin, and all tested pairwise ROUGE-L differences are significant.
+Two observations put these numbers in context.
+First, restating the claim beats every extractive method on ROUGE-L (20.7 against at most 17.6), so part of any system's score comes from repeating the claim; BART still exceeds this baseline by 7.4 points [6.5, 8.3].
+Second, BART is already above the best single-sentence oracle (27.7) and 4 points below the best two-sentence one (32.3).
+Since journalists rewrite rather than copy, ROUGE-L values around 30 are close to what this task allows, and gains from further variants should be expected in tenths, not tens.
+
+\subsection{Verdict consistency of explanations (\rqref{2})}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Explanations} & \textbf{R-L} & \textbf{Macro-F1} & \textbf{F1 \lbl{false}} & \textbf{\lbl{false}$\to$\lbl{mix.}} \\
+\midrule
+Journalists (ceiling) & -- & 0.516 & 0.539 & 86 \\
+Claim only & 20.7 & 0.289 & 0.356 & 4 \\
+Lead-3 & 14.4 & 0.445 & 0.568 & 38 \\
+TextRank-2 & 16.7 & 0.463 & \textbf{0.585} & 35 \\
+TextRank-2 + claim & 17.6 & 0.437 & 0.570 & 25 \\
+BART-base & \textbf{28.1} & 0.426 & 0.362 & 184 \\
+\bottomrule
+\end{tabular}}
+\caption{Verdict recovered from test explanations by a classifier trained on gold explanations. The last column counts the 388 \lbl{false} claims whose explanation is read as \lbl{mixture}.}
+\label{tab:consistency}
+\end{table}
+
+Table~\ref{tab:consistency} shows that ROUGE and verdict consistency disagree.
+BART has by far the highest ROUGE-L, yet its verdict macro-F1 is no better than that of any extractive method (against TextRank: $-$0.038 [$-$0.076, 0.000]).
+On \lbl{false} claims it is clearly worse: F1 0.362 against 0.57--0.59, a gap of about 21 points that is significant against every extractive method, and equal to what the classifier gets from the claim alone.
+BART's explanations, in other words, add no evidence that a claim is false.
+
+\paragraph{The cause is a template.}
+Snopes writes explanations of mixed verdicts as ``What's true: \dots{} What's false: \dots''.
+BART learned the form but not when to use it: it often places the claim, nearly verbatim, in the ``What's true'' slot, even when the claim is false:
+\begin{quote}
+\small
+\textbf{Claim} [\lbl{false}]: \textit{NASA and NOAA faked climate data in the GISTEMP global temperature record to exaggerate global warming.}\\
+\textbf{BART}: ``What's true: NASA and NOAA faked climate data in the GISTEMP global temperature record to exaggerate global warming.''
+\end{quote}
+The template appears in 228 BART predictions against 60 references, and \texttt{claim\_as\_true} fires on 18\% of \lbl{false} and 33\% of \lbl{unproven} test claims, against 4\% of \lbl{true} ones.
+The verdict classifier reads these explanations as \lbl{mixture}: 184 of 388 \lbl{false} claims, and 96\% of those flagged \texttt{claim\_as\_true}.
+Extractive methods do not produce the template, and they preserve the article's own language of refutation (``no'', ``not'', ``never'', ``fake news'').
+
+\paragraph{What reading the outputs adds.}
+In the qualitative sample, only 4 of the 16 explanations of \lbl{false} claims state that the claim is false; 6 invert the verdict or contradict themselves, and 6 take no position, which, for a false claim read in isolation, looks like a confirmation.
+Reweighted to the test distribution, 59\% of BART's explanations are consistent with the verdict, 19\% invert or contradict it, and 22\% state none.
+An estimated 30\% contain a fact that is absent from the article or contradicts it, some inverting a key fact (e.g.\ a 21\% \emph{increase} in water use reported as a decrease, which supports the claim it should refute).
+The references are not always explanations either: an estimated 13\% are headlines, quotes of the hoax itself, or off-topic paragraphs, on which ROUGE measures nothing.
+The \texttt{claim\_as\_true} flag proved precise (7 of 8 flags confirmed), so its test rates are a lower bound on verdict errors.
+
+\paragraph{Answer to \rqref{2}.}
+No: the model with the highest ROUGE produces the least verdict-consistent explanations for false claims.
+ROUGE rewards copying the claim and the surface form of the references, both of which BART does well, and does not penalise stating the wrong verdict.
+
+\subsection{Improving verdict consistency (\rqref{3})}
+
+\begin{table*}[t]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Model} & \textbf{R-L} & \textbf{$\Delta$ R-L} & \textbf{Macro-F1} & \textbf{F1 \lbl{false}} & \textbf{$\Delta$ F1 \lbl{false}} & \textbf{\texttt{claim\_as\_true}} \\
+\midrule
+BART-base & 28.1 & -- & 0.426 & 0.362 & -- & 18.3\% \\
+Head + tail & \textbf{29.5} & \textbf{+1.4} [+0.8, +2.1] & 0.454 & \textbf{0.431} & \textbf{+0.070} [+0.028, +0.112] & 13.4\% \\
+Label-conditioned, gold verdict & 28.0 & $-$0.1 [$-$0.7, +0.5] & \textbf{0.464} & 0.405 & +0.044 [+0.006, +0.084] & 19.8\% \\
+Label-conditioned, PubMedBERT verdict & 28.1 & 0.0 [$-$0.6, +0.5] & 0.445 & 0.384 & +0.022 [$-$0.020, +0.066] & 21.6\% \\
+Clean targets & 26.5 & $-$1.6 [$-$2.3, $-$0.9] & 0.432 & 0.393 & +0.031 [$-$0.016, +0.081] & 16.5\% \\
+\midrule
+\textit{TextRank-2 (reference)} & \textit{16.7} & -- & \textit{0.463} & \textit{0.585} & -- & -- \\
+\bottomrule
+\end{tabular}}
+\caption{BART variants on test, against BART-base (paired bootstrap, 95\% intervals). Macro-F1 and F1 \lbl{false} are those of the verdict-recovery classifier; \texttt{claim\_as\_true} is the share of \lbl{false} claims whose explanation puts the claim in the ``What's true'' slot.}
+\label{tab:variants}
+\end{table*}
+
+Table~\ref{tab:variants} compares the three variants.
+
+\paragraph{Telling BART the verdict barely helps.}
+With the gold verdict in the input, F1 \lbl{false} rises from 0.362 to 0.405, a small but significant gain, and macro-F1 is the best among BART models.
+With PubMedBERT's predicted verdicts, the realistic setting, the gain halves and is not significant.
+ROUGE does not change.
+Crucially, the template is untouched: even when told that the claim is false, the model places it in the ``What's true'' slot as often as before (19.8\% against 18.3\%), and 188 of 388 \lbl{false} explanations are still read as \lbl{mixture}.
+The model largely ignores the prefix. In the training references the template is mostly a \lbl{mixture} pattern (16\% of \lbl{mixture} explanations against 4\% of \lbl{false} ones), so applying it to every label is a habit learned despite the labels, and a single control prefix does not override it.
+
+\paragraph{Reading the conclusion helps more.}
+The head + tail input is the best variant on every measure: +1.4 ROUGE-L and +0.07 F1 \lbl{false}, both significant, with fewer \texttt{claim\_as\_true} cases (13.4\%).
+The ROUGE gain is not an artefact of decoding settings: head + tail selected a length penalty of 2 on validation, but the original BART does not improve with that setting.
+Giving the model the part of the article where fact-checkers argue their verdict is more effective than giving it the verdict itself.
+
+\paragraph{Cleaner targets hurt.}
+Removing short training explanations makes the model copy the claim more often (25.5\% of \lbl{false} claims, against 17.8\%) and lowers ROUGE-L by 1.6 points; the change in verdict consistency is not significant.
+
+\paragraph{Answer to \rqref{3}.}
+Partly.
+Better input coverage improves both ROUGE and consistency, whereas explicit verdict conditioning does not fix the failure it was designed for.
+No variant comes close to the extractive methods on \lbl{false} claims: the best one (0.431) is still 15 points below TextRank (0.585).
+
+% ======================================================================
+\section{Conclusion}
+
+We examined what verdict classifiers and explanation generators rely on in \pubhealth{}.
+For classification, the claim's phrasing provides most of the signal, and the leakage of explicit verdict phrases into the evidence, while real, is not what drives the scores.
+For explanation generation, ROUGE ranks a fine-tuned BART far above extractive baselines, but a verdict-recovery test shows that its explanations of false claims carry no more verdict information than the claim itself, because of a ``What's true / What's false'' template applied regardless of the verdict.
+Conditioning on the verdict does not remove the template; giving the model the end of long articles does more.
+Explanation systems for fact-checking should therefore be evaluated on consistency with the verdict, not only on overlap with references.
+Natural next steps are constrained decoding that forbids the template for non-\lbl{mixture} verdicts, training objectives that reward verdict recovery, and a proper human evaluation.
+
+% ======================================================================
+\section*{Limitations}
+
+\begin{itemize}
+  \setlength\itemsep{0pt}
+  \item \textbf{Single seed.} Every model is trained once; bootstrap intervals capture test-sample variability, not training variability.
+  \item \textbf{Comparability.} The dataset version, the train/test deduplication and the ROUGE implementation differ from the original paper, so our scores are not directly comparable with it.
+  \item \textbf{Small classes.} \lbl{unproven} has only 45 test claims, so its F1 is unstable.
+  \item \textbf{Verdict classifier.} It is a linear model over words: it rewards the ``What's true / What's false'' form and may misread an explanation that refutes a claim without the usual phrasing. Its ceiling on gold explanations is only 0.516 macro-F1, so system values should be read against that ceiling.
+  \item \textbf{Qualitative analysis.} 50 examples, annotated with the help of an LLM and checked by one person; hallucinations were checked by searching the article for key terms, not by a full reading.
+  \item \textbf{No LLMs.} Large language models, which may behave differently on this task, were outside the scope of the course.
+\end{itemize}
+
+\bibliography{references}
+
+% ======================================================================
+\appendix
+
+\section{Validation Selection}
+\label{app:validation}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{Setting} & \textbf{Val R-L} \\
+\midrule
+Lead & $k=3$ & 14.2 \\
+TextRank & $k=2$ & 17.0 \\
+TextRank + claim & $k=2$ & 17.6 \\
+Claim & -- & 19.8 \\
+BART-base & len 256, lp 1 & 26.7 \\
+Head + tail & len 256, lp 2 & 28.6 \\
+Label-conditioned (gold) & len 256, lp 2 & 27.3 \\
+Clean targets & len 256, lp 1 & 25.9 \\
+\bottomrule
+\end{tabular}
+\caption{Task 2 settings chosen on validation: number of extracted sentences $k$, or maximum generation length and length penalty (lp).}
+\label{tab:val-task2}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+\textbf{PubMedBERT variant} & \textbf{lr / epoch} & \textbf{Val macro-F1} \\
+\midrule
+Claim only & $2 \times 10^{-5}$ / 2 & 0.535 \\
+Claim + evidence & $2 \times 10^{-5}$ / 4 & 0.618 \\
+Masked (\texttt{aggressive}) & $2 \times 10^{-5}$ / 3 & 0.608 \\
+\bottomrule
+\end{tabular}
+\caption{PubMedBERT configurations chosen on validation.}
+\label{tab:val-task1}
+\end{table}
+
+\section{Reproducibility}
+
+Code, predictions and metrics are available in the project repository.
+The data pipeline (\texttt{src/data.py}) downloads, cleans and selects evidence; Task 1 models are in \texttt{src/classification}, Task 2 models and the extractive oracle in \texttt{src/summarization}, and the analyses in \texttt{src/analysis}.
+\texttt{python -m src.summarization.run\_experiments} reproduces the BART variants end to end, from training to the verdict-recovery analysis.
+
+\end{document}
